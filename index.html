@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Crazy Real-Time Visuals</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #000; overflow: hidden; }
+#c { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+#hud {
+  position: fixed; top: 16px; left: 0; width: 100%;
+  display: flex; justify-content: center; gap: 10px; pointer-events: none;
+}
+.btn {
+  pointer-events: all;
+  background: rgba(255,255,255,0.07);
+  border: 0.5px solid rgba(255,255,255,0.25);
+  color: #fff;
+  font-family: monospace;
+  font-size: 11px;
+  padding: 6px 16px;
+  border-radius: 20px;
+  cursor: pointer;
+  letter-spacing: 0.05em;
+  transition: background 0.2s;
+}
+.btn:hover { background: rgba(255,255,255,0.18); }
+.btn.active { border-color: #fff; background: rgba(255,255,255,0.22); }
+#fps {
+  position: fixed; bottom: 12px; right: 16px;
+  font-family: monospace; font-size: 10px;
+  color: rgba(255,255,255,0.3); pointer-events: none;
+}
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+<div id="hud">
+  <button class="btn active" onclick="setMode('particles')" id="b-particles">PARTICLES</button>
+  <button class="btn" onclick="setMode('wave')" id="b-wave">WAVE FIELD</button>
+  <button class="btn" onclick="setMode('tunnel')" id="b-tunnel">TUNNEL</button>
+  <button class="btn" onclick="setMode('plasma')" id="b-plasma">PLASMA</button>
+</div>
+<div id="fps"></div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H, mode = 'particles', t = 0, mouse = {x:0.5,y:0.5};
+let lastT = performance.now(), frames = 0, fpsVal = 0;
+
+function resize() {
+  W = canvas.width = window.innerWidth * devicePixelRatio;
+  H = canvas.height = window.innerHeight * devicePixelRatio;
+  canvas.style.width = window.innerWidth + 'px';
+  canvas.style.height = window.innerHeight + 'px';
+}
+resize();
+window.addEventListener('resize', resize);
+
+canvas.addEventListener('mousemove', e => {
+  mouse.x = e.clientX / window.innerWidth;
+  mouse.y = e.clientY / window.innerHeight;
+});
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  mouse.x = e.touches[0].clientX / window.innerWidth;
+  mouse.y = e.touches[0].clientY / window.innerHeight;
+}, {passive: false});
+
+function setMode(m) {
+  mode = m;
+  document.querySelectorAll('.btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('b-' + m).classList.add('active');
+  particles = buildParticles();
+}
+
+/* ========== PARTICLES ========== */
+let particles = [];
+function buildParticles() {
+  return Array.from({length: 320}, () => ({
+    x: Math.random(), y: Math.random(),
+    vx: (Math.random() - 0.5) * 0.004,
+    vy: (Math.random() - 0.5) * 0.004,
+    r: Math.random() * 2 + 0.5,
+    hue: Math.random() * 360,
+    life: Math.random()
+  }));
+}
+particles = buildParticles();
+
+function drawParticles() {
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fillRect(0, 0, W, H);
+
+  const mx = mouse.x, my = mouse.y;
+
+  for (let i = 0; i < particles.length; i++) {
+    let p = particles[i];
+    p.life += 0.003;
+    p.hue = (p.hue + 0.5) % 360;
+
+    let dx = mx - p.x, dy = my - p.y;
+    let dist = Math.sqrt(dx * dx + dy * dy) + 0.001;
+    let force = 0.00008 / (dist * dist + 0.01);
+    p.vx += dx * force;
+    p.vy += dy * force;
+
+    p.vx *= 0.985; p.vy *= 0.985;
+    p.x += p.vx; p.y += p.vy;
+
+    if (p.x < 0 || p.x > 1) p.vx *= -1;
+    if (p.y < 0 || p.y > 1) p.vy *= -1;
+
+    let px = p.x * W, py = p.y * H;
+    let speed = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
+    let alpha = Math.min(1, speed * 400 + 0.3);
+
+    ctx.beginPath();
+    ctx.arc(px, py, p.r * devicePixelRatio, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${p.hue},100%,65%,${alpha})`;
+    ctx.fill();
+
+    for (let j = i + 1; j < particles.length; j++) {
+      let q = particles[j];
+      let ex = p.x - q.x, ey = p.y - q.y;
+      let ed = ex * ex + ey * ey;
+      if (ed < 0.005) {
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(q.x * W, q.y * H);
+        ctx.strokeStyle = `hsla(${(p.hue + q.hue) / 2},100%,70%,${(0.005 - ed) / 0.005 * 0.4})`;
+        ctx.lineWidth = 0.5 * devicePixelRatio;
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+/* ========== WAVE FIELD ========== */
+const COLS = 48, ROWS = 32;
+function drawWave() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  const cw = W / COLS, ch = H / ROWS;
+  const mx = mouse.x, my = mouse.y;
+
+  for (let i = 0; i < COLS; i++) {
+    for (let j = 0; j < ROWS; j++) {
+      let nx = i / COLS, ny = j / ROWS;
+      let dx = nx - mx, dy = ny - my;
+      let dist = Math.sqrt(dx * dx + dy * dy);
+      let wave = Math.sin(dist * 18 - t * 3) * Math.exp(-dist * 2.5);
+      let ang = Math.atan2(dy, dx) + wave * 1.5;
+      let mag = (0.3 + Math.abs(wave) * 0.7) * Math.min(cw, ch) * 0.38;
+      let hue = (Math.atan2(dy, dx) * 180 / Math.PI + t * 30 + 180) % 360;
+      let alpha = 0.4 + Math.abs(wave) * 0.6;
+
+      let cx2 = (i + 0.5) * cw, cy2 = (j + 0.5) * ch;
+      ctx.beginPath();
+      ctx.moveTo(cx2 - Math.cos(ang) * mag * 0.5, cy2 - Math.sin(ang) * mag * 0.5);
+      ctx.lineTo(cx2 + Math.cos(ang) * mag * 0.5, cy2 + Math.sin(ang) * mag * 0.5);
+      ctx.strokeStyle = `hsla(${hue},100%,65%,${alpha})`;
+      ctx.lineWidth = 1.5 * devicePixelRatio;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+  }
+}
+
+/* ========== TUNNEL ========== */
+function drawTunnel() {
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';
+  ctx.fillRect(0, 0, W, H);
+
+  const cx = mouse.x * W, cy = mouse.y * H;
+  const rings = 28;
+
+  for (let r = rings; r >= 0; r--) {
+    let progress = r / rings;
+    let radius = (1 - progress) * Math.min(W, H) * 0.7 + 10;
+    let twist = progress * Math.PI * 4 + t * 1.5;
+    let hue = (r * 13 + t * 60) % 360;
+    let sides = 6;
+
+    ctx.beginPath();
+    for (let s = 0; s <= sides; s++) {
+      let a = (s / sides) * Math.PI * 2 + twist;
+      let wobble = 1 + 0.12 * Math.sin(s * 2.3 + t * 2 + r * 0.4);
+      let px = cx + Math.cos(a) * radius * wobble;
+      let py = cy + Math.sin(a) * radius * wobble;
+      s === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = `hsla(${hue},100%,60%,0.6)`;
+    ctx.lineWidth = 1.5 * devicePixelRatio;
+    ctx.stroke();
+
+    if (r < rings) {
+      let nr = (r + 1) / rings;
+      let ra2 = (1 - nr) * Math.min(W, H) * 0.7 + 10;
+      for (let s = 0; s < sides; s++) {
+        let a1 = (s / sides) * Math.PI * 2 + progress * Math.PI * 4 + t * 1.5;
+        let a2 = (s / sides) * Math.PI * 2 + nr * Math.PI * 4 + t * 1.5;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a1) * radius, cy + Math.sin(a1) * radius);
+        ctx.lineTo(cx + Math.cos(a2) * ra2, cy + Math.sin(a2) * ra2);
+        ctx.strokeStyle = `hsla(${hue},80%,50%,0.2)`;
+        ctx.lineWidth = 0.8 * devicePixelRatio;
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+/* ========== PLASMA ========== */
+let plasmaOff;
+function drawPlasma() {
+  if (!plasmaOff || plasmaOff.width !== W) {
+    plasmaOff = new OffscreenCanvas(W, H);
+  }
+  const octx = plasmaOff.getContext('2d');
+  const imgd = octx.createImageData(W, H);
+  const d = imgd.data;
+  const mx = mouse.x, my = mouse.y;
+  const scale = 0.004 / devicePixelRatio;
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let nx = x * scale, ny = y * scale;
+      let dx = x / W - mx, dy = y / H - my;
+      let dist = Math.sqrt(dx * dx + dy * dy);
+      let v = Math.sin(nx * 3 + t * 1.2)
+            + Math.sin(ny * 3 + t * 0.9)
+            + Math.sin((nx + ny) * 2 + t)
+            + Math.sin(dist * 12 - t * 2);
+      v = (v + 4) / 8;
+
+      let hue = (v * 360 + t * 40) % 360;
+      const hsl2rgb = (h, s, l) => {
+        let c = (1 - Math.abs(2 * l - 1)) * s;
+        let x2 = c * (1 - Math.abs(h / 60 % 2 - 1));
+        let m = l - c / 2;
+        let rr, gg, bb;
+        if (h < 60)       { rr=c;  gg=x2; bb=0;  }
+        else if (h < 120) { rr=x2; gg=c;  bb=0;  }
+        else if (h < 180) { rr=0;  gg=c;  bb=x2; }
+        else if (h < 240) { rr=0;  gg=x2; bb=c;  }
+        else if (h < 300) { rr=x2; gg=0;  bb=c;  }
+        else              { rr=c;  gg=0;  bb=x2; }
+        return [(rr + m) * 255, (gg + m) * 255, (bb + m) * 255];
+      };
+
+      let [rr, gg, bb] = hsl2rgb(hue, 1, v * 0.5 + 0.2);
+      let idx = (y * W + x) * 4;
+      d[idx] = rr; d[idx+1] = gg; d[idx+2] = bb; d[idx+3] = 255;
+    }
+  }
+  octx.putImageData(imgd, 0, 0);
+  ctx.drawImage(plasmaOff, 0, 0);
+}
+
+/* ========== MAIN LOOP ========== */
+function loop(now) {
+  requestAnimationFrame(loop);
+  t += 0.016;
+  frames++;
+  if (now - lastT > 500) {
+    fpsVal = Math.round(frames * 1000 / (now - lastT));
+    frames = 0; lastT = now;
+    document.getElementById('fps').textContent = fpsVal + ' fps';
+  }
+
+  if      (mode === 'particles') drawParticles();
+  else if (mode === 'wave')      drawWave();
+  else if (mode === 'tunnel')    drawTunnel();
+  else if (mode === 'plasma')    drawPlasma();
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
